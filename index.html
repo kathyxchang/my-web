@@ -317,8 +317,10 @@
         <label class="block text-sm font-bold">備註（選填）<textarea name="note" rows="2" class="mt-1 w-full rounded-xl border border-wood-100 bg-white px-4 py-3 font-normal focus:outline-none focus:ring-2 focus:ring-ember-400"></textarea></label>
       </div>
       <div class="mt-5 rounded-2xl bg-white border border-wood-100 p-4 text-sm"><div id="co-summary" class="space-y-1 text-wood-700"></div><div class="mt-3 pt-3 border-t border-wood-100 flex justify-between font-bold"><span>應付金額</span><span id="co-total" class="text-ember-600"></span></div></div>
-      <button class="mt-5 w-full py-4 rounded-full bg-ember-500 hover:bg-ember-600 text-white font-bold transition">確認送出訂單</button>
-      <p class="mt-3 text-xs text-center text-wood-700">此為示範流程，不會產生實際扣款。</p>
+      <!-- 防機器人用的隱藏欄位，真人看不到也不會填 -->
+      <input type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true" class="hidden">
+      <button id="co-submit" class="mt-5 w-full py-4 rounded-full bg-ember-500 hover:bg-ember-600 text-white font-bold transition disabled:opacity-50 disabled:cursor-wait">確認送出訂單</button>
+      <p class="mt-3 text-xs text-center text-wood-700">線上訂單不需付款，取餐或收貨時付款即可。</p>
     </form>
     <!-- 成功步驟 -->
     <div id="checkout-success" class="hidden p-8 text-center">
@@ -344,6 +346,11 @@
 <div id="toasts" class="fixed bottom-5 left-1/2 -translate-x-1/2 z-[70] flex flex-col gap-2 items-center pointer-events-none px-4"></div>
 
 <script>
+/* ================= 訂單串接設定 ================= */
+// 貼上 Google Apps Script「網頁應用程式」網址（結尾是 /exec）。
+// 留空字串 = 維持示範模式，訂單不會送出。
+const GAS_URL = "https://script.google.com/macros/s/AKfycbz70J40nwDv7d7xuHzktemD7r6nRMYs6FwQnGTMM6iT7DyC7fJlmcWOyuWCcscBwFOK1g/exec";
+
 /* ================= 資料 ================= */
 const IMG = {
   a:"https://images.unsplash.com/photo-1496116218417-1a781b1c416c?auto=format&fit=crop&w=800&q=75",
@@ -581,13 +588,41 @@ $("#mode-group").addEventListener("change", () => {
   $("#addr-wrap").classList.toggle("hidden", !delivery);
   $("#addr-wrap input").required = delivery;
 });
-$("#checkout-form").addEventListener("submit", e => {
+let submitting = false;
+$("#checkout-form").addEventListener("submit", async e => {
   e.preventDefault();
-  const fd = new FormData(e.target), mode = fd.get("mode");
-  const no = "GS" + new Date().toISOString().slice(2,10).replace(/-/g,"") + String(Math.floor(Math.random()*9000)+1000);
+  if (submitting) return; // 防止連按送出兩次
+  const form = e.target, fd = new FormData(form), mode = fd.get("mode");
+  const btn = $("#co-submit");
+  let no, total = cartTotal(), emailSent = false;
+
+  if (GAS_URL) {
+    submitting = true; btn.disabled = true; btn.textContent = "訂單送出中…";
+    const payload = {
+      mode, name: fd.get("name"), phone: fd.get("phone"), email: fd.get("email"),
+      address: fd.get("address") || "", note: fd.get("note") || "", website: fd.get("website") || "",
+      items: Object.entries(cart).map(([id, qty]) => ({ id, qty }))
+    };
+    try {
+      // 用 text/plain 送 JSON，避免瀏覽器跨網域預檢（GAS 不支援）
+      const res = await fetch(GAS_URL, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(payload) });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || "訂單送出失敗");
+      no = data.orderNo; total = data.total; emailSent = data.emailSent;
+    } catch (err) {
+      toast("訂單沒有送出：" + (err.message || "網路連線異常") + "，請稍後再試");
+      return; // 失敗時保留購物車與表單，讓顧客可以重送
+    } finally {
+      submitting = false; btn.disabled = false; btn.textContent = "確認送出訂單";
+    }
+  } else {
+    no = "DEMO" + new Date().toISOString().slice(2,10).replace(/-/g,"") + String(Math.floor(Math.random()*9000)+1000);
+  }
+
   $("#order-no").textContent = no;
-  $("#order-msg").textContent = `${fd.get("name")} 您好，您的${MODE_LABEL[mode]}訂單（${money(cartTotal())}）已成立，確認信將寄至 ${fd.get("email")}。`;
-  cart = {}; renderCart(); e.target.reset(); $("#addr-wrap").classList.add("hidden");
+  $("#order-msg").textContent = `${fd.get("name")} 您好，您的${MODE_LABEL[mode]}訂單（${money(total)}）已成立` +
+    (emailSent ? `，確認信將寄至 ${fd.get("email")}。` : `，請截圖保存訂單編號。`);
+  cart = {}; renderCart(); form.reset(); $("#addr-wrap").classList.add("hidden"); $("#addr-wrap input").required = false;
   $("#checkout-form").classList.add("hidden"); $("#checkout-success").classList.remove("hidden");
   refreshIcons();
 });
